@@ -19,6 +19,8 @@ jobs:
           curl -fsS -u operator:ci-operator -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["metrics"]["Samples"]==320 and d["metrics"]["Protective stops"]>=1'
           curl -fsS -u viewer:ci-viewer localhost:10000/api/history | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["scenario"]=="heat"'
           test "$(curl -s -o /dev/null -w '%{http_code}' -u operator:ci-operator -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario)" = 429
+      - name: Concurrent API load regression
+        run: python3 SentinelRT/tests/web_load.py
       - run: npm install --no-save playwright
       - run: npx playwright install --with-deps chromium
       - run: |
