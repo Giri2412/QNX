@@ -1,8 +1,9 @@
-import os, json, subprocess, threading, time
+import os, json, subprocess, threading, time, sqlite3, hmac, base64
+from datetime import datetime, timezone
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-HTML = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>SentinelRT Command Center</title><style>body{background:#0b1420;color:#e4edf5;font:15px system-ui;margin:0}main{max-width:1200px;margin:auto;padding:24px}header{border-bottom:1px solid #334155}small{color:#67e8f9}p{color:#a8bacb}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}article{background:#142333;border:1px solid #304357;border-radius:12px;padding:18px;margin:12px 0}strong{display:block;font-size:25px;margin-top:10px}canvas{width:100%;height:180px}button,select{background:#24394d;color:white;border:1px solid #53738e;border-radius:6px;padding:10px;margin:4px}button{cursor:pointer}pre{white-space:pre-wrap;max-height:240px;overflow:auto}.ok{color:#4ade80}.stop{color:#fb7185}a{color:#67e8f9}</style><main><header><small>SENTINELRT / SAFETY OPERATIONS</small><h1>Robotic safety command center</h1><p>Linux simulation · adaptive statistical anomaly detection · no physical control or native QNX execution</p></header><p id=\"connection\" role=\"status\">Connecting…</p><div class=\"grid\" id=\"metrics\"></div><article><h2>Monitoring controls</h2><button id=\"pause\">Pause view</button><button id=\"download\">Export CSV</button><select id=\"window\" aria-label=\"Chart history\"><option value=\"100\">100 samples</option><option value=\"300\" selected>300 samples</option><option value=\"600\">600 samples</option></select><p>Automatic fault scenarios: sensor overheating at cycles 100–124; deadline stall at cycle 250. Recovery requires 30 healthy samples.</p></article><div class=\"grid\"><article><h2>Latency · µs</h2><canvas id=\"latency\" width=\"600\" height=\"180\"></canvas><small>Red: 10,000 µs deadline</small></article><article><h2>Sensor signal</h2><canvas id=\"sensor\" width=\"600\" height=\"180\"></canvas><small>Red: upper limit 80</small></article><article><h2>Anomaly score</h2><canvas id=\"anomaly\" width=\"600\" height=\"180\"></canvas><small>Red: threshold 6</small></article></div><article><h2>Safety incident history · current run</h2><pre id=\"events\">Waiting…</pre></article><a href=\"https://github.com/Giri2412/QNX\">Source and QNX instructions</a><article><h2>Native simulation test bench</h2><p>Run an isolated C-engine scenario and inspect actual measured results. No physical hardware is controlled.</p><select id=\"scenario\"><option value=\"normal\">Nominal operation</option><option value=\"heat\">Sensor overheating</option><option value=\"stall\">Deadline stall</option><option value=\"combined\">Combined faults</option></select><button id=\"run\">Execute test</button><p id=\"teststatus\" role=\"status\">Ready</p><div class=\"grid\" id=\"testmetrics\"></div><pre id=\"testevents\"></pre></article></main><script>\nconst $=id=>document.getElementById(id);let data=[],paused=false,busy=false;function chart(id,key,limit){const c=$(id).getContext('2d'),w=600,h=180,s=data.slice(-Number($('window').value)),m=Math.max(limit*1.15,...s.map(x=>Number(x[key])||0));c.clearRect(0,0,w,h);c.strokeStyle='#fb7185';c.beginPath();c.moveTo(0,h-limit/m*h);c.lineTo(w,h-limit/m*h);c.stroke();c.strokeStyle='#67e8f9';c.lineWidth=2;c.beginPath();s.forEach((x,i)=>{const px=i*w/Math.max(1,s.length-1),y=h-Number(x[key])/m*h;i?c.lineTo(px,y):c.moveTo(px,y)});c.stroke()}\nfunction render(){if(!data.length)return;const a=data.at(-1),l=data.map(x=>x.latency_us).sort((a,b)=>a-b),p99=l[Math.ceil(l.length*.99)-1];const metrics=[['Safety state',a.stopped?'PROTECTIVE STOP':'NOMINAL',a.stopped?'stop':'ok'],['Cycle',a.cycle],['Latency',a.latency_us.toFixed(1)+' µs'],['P99 latency',p99.toFixed(1)+' µs'],['Jitter',a.jitter_us.toFixed(1)+' µs'],['Anomaly score',a.z.toFixed(2)],['Deadline misses',data.filter(x=>x.missed).length],['Watchdog trips',a.watchdog_trips]];$('metrics').replaceChildren(...metrics.map(([k,v,cls])=>{const el=document.createElement('article'),b=document.createElement('strong');el.textContent=k;b.textContent=v;b.className=cls||'';el.append(b);return el}));chart('latency','latency_us',10000);chart('sensor','sensor',80);chart('anomaly','z',6);$('events').textContent=data.filter(x=>x.transition||x.missed).map(x=>'Cycle '+x.cycle+' | '+(x.transition?(x.stopped?'STOP':'RECOVER'):'DEADLINE MISS')+' | '+x.latency_us+' µs').join('\\n')||'No incidents in current run';}\nasync function refresh(){if(paused||busy)return;busy=true;try{const r=await fetch('/data',{cache:'no-store'});if(!r.ok)throw Error();data=await r.json();$('connection').textContent='Connected · '+data.length+' samples in current run';render()}catch{$('connection').textContent='Connection unavailable · retrying'}finally{busy=false}}$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume view':'Pause view';if(paused)$('connection').textContent='View paused · simulation continues';else refresh()};$('window').onchange=render;$('download').onclick=()=>{if(!data.length)return;const keys=Object.keys(data[0]),csv=[keys.join(','),...data.map(x=>keys.map(k=>x[k]).join(','))].join('\\n'),url=URL.createObjectURL(new Blob([csv],{type:'text/csv'})),a=document.createElement('a');a.href=url;a.download='sentinelrt-telemetry.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};refresh();setInterval(refresh,750);\n$('run').onclick=async()=>{const b=$('run');b.disabled=true;$('teststatus').textContent='Executing native Linux C engine…';$('testmetrics').replaceChildren();$('testevents').textContent='';try{const r=await fetch('/api/scenario',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:$('scenario').value})}),d=await r.json();if(!r.ok)throw Error(d.error);$('teststatus').textContent='Execution completed · '+d.scenario;for(const [k,v] of Object.entries(d.metrics)){const a=document.createElement('article'),s=document.createElement('strong');a.textContent=k;s.textContent=v;a.append(s);$('testmetrics').append(a)}$('testevents').textContent=d.events.map(x=>'Cycle '+x.cycle+' | '+(x.stopped?'STOP':'RECOVER')+' | '+x.latency_us+' µs').join('\\n')||'No state transitions'}catch(e){$('teststatus').textContent='Test unavailable: '+e.message}finally{b.disabled=false}};</script></html>"
+HTML = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>SentinelRT Command Center</title><style>body{background:#0b1420;color:#e4edf5;font:15px system-ui;margin:0}main{max-width:1200px;margin:auto;padding:24px}header{border-bottom:1px solid #334155}small{color:#67e8f9}p{color:#a8bacb}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}article{background:#142333;border:1px solid #304357;border-radius:12px;padding:18px;margin:12px 0}strong{display:block;font-size:25px;margin-top:10px}canvas{width:100%;height:180px}button,select{background:#24394d;color:white;border:1px solid #53738e;border-radius:6px;padding:10px;margin:4px}button{cursor:pointer}pre{white-space:pre-wrap;max-height:240px;overflow:auto}.ok{color:#4ade80}.stop{color:#fb7185}a{color:#67e8f9}</style><main><header><small>SENTINELRT / SAFETY OPERATIONS</small><h1>Robotic safety command center</h1><p>Linux simulation · adaptive statistical anomaly detection · no physical control or native QNX execution</p></header><p id=\"connection\" role=\"status\">Connecting…</p><div class=\"grid\" id=\"metrics\"></div><article><h2>Monitoring controls</h2><button id=\"pause\">Pause view</button><button id=\"download\">Export CSV</button><select id=\"window\" aria-label=\"Chart history\"><option value=\"100\">100 samples</option><option value=\"300\" selected>300 samples</option><option value=\"600\">600 samples</option></select><p>Automatic fault scenarios: sensor overheating at cycles 100–124; deadline stall at cycle 250. Recovery requires 30 healthy samples.</p></article><div class=\"grid\"><article><h2>Latency · µs</h2><canvas id=\"latency\" width=\"600\" height=\"180\"></canvas><small>Red: 10,000 µs deadline</small></article><article><h2>Sensor signal</h2><canvas id=\"sensor\" width=\"600\" height=\"180\"></canvas><small>Red: upper limit 80</small></article><article><h2>Anomaly score</h2><canvas id=\"anomaly\" width=\"600\" height=\"180\"></canvas><small>Red: threshold 6</small></article></div><article><h2>Safety incident history · current run</h2><pre id=\"events\">Waiting…</pre></article><a href=\"https://github.com/Giri2412/QNX\">Source and QNX instructions</a><article><h2>Native simulation test bench</h2><p>Run an isolated C-engine scenario and inspect actual measured results. No physical hardware is controlled.</p><select id=\"scenario\"><option value=\"normal\">Nominal operation</option><option value=\"heat\">Sensor overheating</option><option value=\"stall\">Deadline stall</option><option value=\"combined\">Combined faults</option></select><button id=\"run\">Execute test</button><p id=\"teststatus\" role=\"status\">Ready</p><div class=\"grid\" id=\"testmetrics\"></div><pre id=\"testevents\"></pre></article><article><h2>Historical test reports</h2><button id=\"history\">Refresh reports</button><pre id=\"reports\">No reports loaded</pre></article></main><script>\nconst $=id=>document.getElementById(id);let data=[],paused=false,busy=false;function chart(id,key,limit){const c=$(id).getContext('2d'),w=600,h=180,s=data.slice(-Number($('window').value)),m=Math.max(limit*1.15,...s.map(x=>Number(x[key])||0));c.clearRect(0,0,w,h);c.strokeStyle='#fb7185';c.beginPath();c.moveTo(0,h-limit/m*h);c.lineTo(w,h-limit/m*h);c.stroke();c.strokeStyle='#67e8f9';c.lineWidth=2;c.beginPath();s.forEach((x,i)=>{const px=i*w/Math.max(1,s.length-1),y=h-Number(x[key])/m*h;i?c.lineTo(px,y):c.moveTo(px,y)});c.stroke()}\nfunction render(){if(!data.length)return;const a=data.at(-1),l=data.map(x=>x.latency_us).sort((a,b)=>a-b),p99=l[Math.ceil(l.length*.99)-1];const metrics=[['Safety state',a.stopped?'PROTECTIVE STOP':'NOMINAL',a.stopped?'stop':'ok'],['Cycle',a.cycle],['Latency',a.latency_us.toFixed(1)+' µs'],['P99 latency',p99.toFixed(1)+' µs'],['Jitter',a.jitter_us.toFixed(1)+' µs'],['Anomaly score',a.z.toFixed(2)],['Deadline misses',data.filter(x=>x.missed).length],['Watchdog trips',a.watchdog_trips]];$('metrics').replaceChildren(...metrics.map(([k,v,cls])=>{const el=document.createElement('article'),b=document.createElement('strong');el.textContent=k;b.textContent=v;b.className=cls||'';el.append(b);return el}));chart('latency','latency_us',10000);chart('sensor','sensor',80);chart('anomaly','z',6);$('events').textContent=data.filter(x=>x.transition||x.missed).map(x=>'Cycle '+x.cycle+' | '+(x.transition?(x.stopped?'STOP':'RECOVER'):'DEADLINE MISS')+' | '+x.latency_us+' µs').join('\\n')||'No incidents in current run';}\nasync function refresh(){if(paused||busy)return;busy=true;try{const r=await fetch('/data',{cache:'no-store'});if(!r.ok)throw Error();data=await r.json();$('connection').textContent='Connected · '+data.length+' samples in current run';render()}catch{$('connection').textContent='Connection unavailable · retrying'}finally{busy=false}}$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume view':'Pause view';if(paused)$('connection').textContent='View paused · simulation continues';else refresh()};$('window').onchange=render;$('download').onclick=()=>{if(!data.length)return;const keys=Object.keys(data[0]),csv=[keys.join(','),...data.map(x=>keys.map(k=>x[k]).join(','))].join('\\n'),url=URL.createObjectURL(new Blob([csv],{type:'text/csv'})),a=document.createElement('a');a.href=url;a.download='sentinelrt-telemetry.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};refresh();setInterval(refresh,750);\n$('run').onclick=async()=>{const b=$('run');b.disabled=true;$('teststatus').textContent='Executing native Linux C engine…';$('testmetrics').replaceChildren();$('testevents').textContent='';try{const r=await fetch('/api/scenario',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:$('scenario').value})}),d=await r.json();if(!r.ok)throw Error(d.error);$('teststatus').textContent='Execution completed · '+d.scenario;for(const [k,v] of Object.entries(d.metrics)){const a=document.createElement('article'),s=document.createElement('strong');a.textContent=k;s.textContent=v;a.append(s);$('testmetrics').append(a)}$('testevents').textContent=d.events.map(x=>'Cycle '+x.cycle+' | '+(x.stopped?'STOP':'RECOVER')+' | '+x.latency_us+' µs').join('\\n')||'No state transitions'}catch(e){$('teststatus').textContent='Test unavailable: '+e.message}finally{b.disabled=false}};$('history').onclick=async()=>{try{const r=await fetch('/api/history');if(!r.ok)throw Error();const d=await r.json();$('reports').textContent=d.map(x=>x.created+' | '+x.scenario+' | '+JSON.stringify(x.metrics)).join('\\n')||'No completed tests'}catch{$('reports').textContent='History unavailable'}};</script></html>"
 rows = deque(maxlen=1200)
 lock = threading.Lock()
 last_sample = 0.0
@@ -26,7 +27,39 @@ def simulate():
         time.sleep(1)
 
 scenario_slot = threading.BoundedSemaphore(1)
+DB = os.environ.get("SENTINEL_DB", "sentinel.db")
+def init_db():
+    with sqlite3.connect(DB) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, created TEXT, scenario TEXT, payload TEXT)")
+def save_report(scenario, payload):
+    with sqlite3.connect(DB) as db:
+        db.execute("INSERT INTO reports(created,scenario,payload) VALUES(?,?,?)", (datetime.now(timezone.utc).isoformat(),scenario,json.dumps(payload)))
+        db.execute("DELETE FROM reports WHERE id NOT IN (SELECT id FROM reports ORDER BY id DESC LIMIT 500)")
+rate_lock = threading.Lock()
+last_request = 0.0
 class Handler(BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def authorized(self, operator=False):
+        secret = os.environ.get("SENTINEL_OPERATOR_PASSWORD")
+        viewer = os.environ.get("SENTINEL_VIEWER_PASSWORD")
+        if not secret and not viewer:
+            return True
+        header = self.headers.get("Authorization", "")
+        for name, password in (("operator",secret),("viewer",viewer)):
+            if password and (not operator or name == "operator"):
+                expected = "Basic " + base64.b64encode((name+":"+password).encode()).decode()
+                if hmac.compare_digest(header.encode(),expected.encode()):
+                    return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="SentinelRT"')
+        self.end_headers()
+        return False
+
     def json_response(self, status, data):
         body = json.dumps(data).encode()
         self.send_response(status)
@@ -37,6 +70,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        global last_request
+        if not self.authorized(operator=True):
+            return
         if self.path != "/api/scenario":
             return self.json_response(404, {"error": "Not found"})
         try:
@@ -49,6 +85,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
         except (ValueError, KeyError, TypeError, OSError):
             return self.json_response(400, {"error": "Invalid scenario request"})
+        with rate_lock:
+            if time.monotonic() - last_request < 5:
+                return self.json_response(429, {"error": "Rate limit; retry in five seconds"})
+            last_request = time.monotonic()
         if not scenario_slot.acquire(blocking=False):
             return self.json_response(429, {"error": "Test bench busy; retry shortly"})
         try:
@@ -58,13 +98,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Incomplete telemetry")
             latencies = sorted(x["latency_us"] for x in samples)
             metrics = {"Samples": len(samples), "P99 latency (us)": round(latencies[316], 2), "Deadline misses": sum(x["missed"] for x in samples), "Watchdog trips": samples[-1]["watchdog_trips"], "Protective stops": sum(x["transition"] and x["stopped"] for x in samples), "Final state": "STOP" if samples[-1]["stopped"] else "NOMINAL"}
-            self.json_response(200, {"scenario": scenario, "metrics": metrics, "events": [x for x in samples if x["transition"]]})
-        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            payload = {"scenario": scenario, "metrics": metrics, "events": [x for x in samples if x["transition"]], "telemetry": samples}
+            save_report(scenario, payload)
+            self.json_response(200, payload)
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, sqlite3.Error):
             self.json_response(503, {"error": "Simulation execution failed"})
         finally:
             scenario_slot.release()
 
     def do_GET(self):
+        if self.path != "/health" and not self.authorized():
+            return
+        if self.path == "/api/history":
+            with sqlite3.connect(DB) as db:
+                result = [{"created": t, "scenario": s, "metrics": json.loads(p)["metrics"]} for t,s,p in db.execute("SELECT created,scenario,payload FROM reports ORDER BY id DESC LIMIT 50")]
+            return self.json_response(200,result)
         if self.path == "/health":
             with lock:
                 healthy = bool(rows) and time.monotonic() - last_sample < 10
@@ -90,5 +138,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 if __name__ == "__main__":
+    init_db()
     threading.Thread(target=simulate, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()
