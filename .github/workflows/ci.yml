@@ -1,0 +1,39 @@
+name: SentinelRT CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: SentinelRT
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host regression and sandbox tests
+        run: sh sandbox/run.sh
+      - name: Native supervisor tests
+        run: |
+          make native-host
+          ./build/supervisor-host ./build/sentinel-host 320 > results/native-telemetry.jsonl
+          set +e
+          ./build/supervisor-host ./build/sentinel-host 320 10
+          status=$?
+          set -e
+          test "$status" -eq 3
+      - name: Upload Linux telemetry
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-telemetry
+          path: SentinelRT/results/*.jsonl
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t sentinelrt SentinelRT
+      - run: docker run --rm --network none sentinelrt
