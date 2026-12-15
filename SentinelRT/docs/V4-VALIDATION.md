@@ -1,0 +1,2 @@
+# V4 validation
+Linux native C supervisor: normal 320-cycle run passed; worker kill after 10 lines returned 3. Median latency 91.94 us, p99 282.25 us, one injected deadline miss and one watchdog trip. Chromium dashboard rendered recorded telemetry via mocked fetch and stop/recovery transitions without page errors. Live browser navigation blocked by administrator policy. FIFO unavailable. QNX SDK, QEMU and Docker unavailable; native QNX and container builds unverified. Public repository and video not published. No physical safety certification or trained AI model claimed.

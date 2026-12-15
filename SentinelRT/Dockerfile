@@ -1,0 +1,7 @@
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY . .
+RUN useradd -m sentinel && chown -R sentinel:sentinel /app
+USER sentinel
+CMD ["sh", "sandbox/run.sh"]

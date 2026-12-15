@@ -1,0 +1,11 @@
+mkdir -p build
+cc -std=c11 -O2 -Wall -Wextra src/main.c -pthread -lm -o build/sentinel-host
+python3 tests/test.py
+watchdog scheduling: default (FIFO unavailable)
+PASS: telemetry, overheating stop, deadline fault, recovery
+PASS: normal completion, worker death, heartbeat timeout
+watchdog scheduling: default (FIFO unavailable)
+latency_us: median=83.79, p99=184.07, max=35197.20
+jitter_us: median=82.90, p99=169.38, max=357.18
+Missed deadlines: 1 Watchdog trips: 1
+PASS: dashboard HTTP and telemetry endpoint (not browser rendering)
