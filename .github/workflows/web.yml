@@ -1,0 +1,30 @@
+name: Render web validation
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f SentinelRT/Dockerfile.render -t sentinel-web SentinelRT
+      - run: docker run -d --name sentinel -p 10000:10000 -e SENTINEL_OPERATOR_PASSWORD=ci-operator -e SENTINEL_VIEWER_PASSWORD=ci-viewer sentinel-web
+      - run: |
+          for i in $(seq 1 30); do curl -fsS localhost:10000/health && break; sleep 1; done
+          curl -fsS localhost:10000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:10000/data)" = 401
+          curl -fsS -u viewer:ci-viewer localhost:10000/data | python3 -c 'import json,sys; assert json.load(sys.stdin)'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u viewer:ci-viewer -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario)" = 401
+          curl -fsS -u operator:ci-operator -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["metrics"]["Samples"]==320 and d["metrics"]["Protective stops"]>=1'
+          curl -fsS -u viewer:ci-viewer localhost:10000/api/history | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["scenario"]=="heat"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u operator:ci-operator -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario)" = 429
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          node <<'JS'
+          const {chromium}=require('playwright');
+          (async()=>{const b=await chromium.launch({headless:true});try{const p=await b.newPage({httpCredentials:{username:'operator',password:'ci-operator'}});const errors=[];p.on('pageerror',e=>errors.push(e.message));await p.goto('http://localhost:10000');await p.locator('#metrics strong').first().waitFor();await p.locator('#history').click();await p.waitForFunction(()=>document.querySelector('#reports').textContent.includes('heat'));if(errors.length)throw Error(errors.join(';'));}finally{await b.close()}})().catch(e=>{console.error(e);process.exit(1)});
+          JS
+      - if: always()
+        run: docker logs sentinel || true
