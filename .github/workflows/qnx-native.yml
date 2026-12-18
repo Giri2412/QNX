@@ -1,0 +1,35 @@
+name: QNX SDP 8.0 native validation
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "SentinelRT/src/**"
+      - "SentinelRT/Makefile"
+      - "SentinelRT/scripts/qnx-build.sh"
+      - ".github/workflows/qnx-native.yml"
+permissions:
+  contents: read
+jobs:
+  qnx-native:
+    # Configure a licensed Linux self-hosted runner with QNX SDP 8.0 installed.
+    runs-on: [self-hosted, linux, x64, qnx-sdp-8]
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: SentinelRT
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native QNX binaries and optionally run target
+        env:
+          SENTINEL_QNX_TARGET: ${{ secrets.SENTINEL_QNX_TARGET }}
+          SENTINEL_QNX_USER: ${{ secrets.SENTINEL_QNX_USER }}
+        run: |
+          mkdir -p build
+          sh scripts/qnx-build.sh
+      - name: Upload QNX build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinelrt-qnx-native-evidence
+          path: SentinelRT/build/*
+          if-no-files-found: warn
