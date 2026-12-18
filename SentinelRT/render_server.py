@@ -50,6 +50,11 @@ def save_report(scenario, payload):
     with sqlite3.connect(DB) as db:
         db.execute("INSERT INTO reports(created,scenario,payload) VALUES(?,?,?)", (datetime.now(timezone.utc).isoformat(),scenario,json.dumps(payload)))
         db.execute("DELETE FROM reports WHERE id NOT IN (SELECT id FROM reports ORDER BY id DESC LIMIT 500)")
+def restore_operator_state():
+    global estop_latched
+    with sqlite3.connect(DB) as db:
+        row = db.execute("SELECT action FROM operator_events ORDER BY id DESC LIMIT 1").fetchone()
+    estop_latched = bool(row and row[0] == "EMERGENCY_STOP_LATCHED")
 rate_lock = threading.Lock()
 last_request = 0.0
 class Handler(BaseHTTPRequestHandler):
@@ -182,5 +187,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     init_db()
+    restore_operator_state()
     threading.Thread(target=simulate, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()
