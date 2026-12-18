@@ -1,0 +1,75 @@
+name: SentinelRT live deployment verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "SentinelRT/**"
+      - ".github/workflows/sentinelrt-live-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-smoke-and-load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify public deployment and bounded concurrent load
+        env:
+          BASE_URL: https://qnx.onrender.com
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures
+          import json
+          import statistics
+          import time
+          import urllib.request
+
+          base = "https://qnx.onrender.com"
+
+          def get(path):
+              start = time.perf_counter()
+              request = urllib.request.Request(base + path, headers={"Cache-Control": "no-cache"})
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  body = response.read()
+                  if response.status != 200:
+                      raise RuntimeError(f"{path}: HTTP {response.status}")
+              elapsed = (time.perf_counter() - start) * 1000
+              if path != "/health":
+                  parsed = json.loads(body)
+                  if not isinstance(parsed, list):
+                      raise RuntimeError(f"{path}: expected JSON list")
+              return elapsed
+
+          # Warm the free-tier instance and wait for the simulator heartbeat.
+          last_error = None
+          for _ in range(12):
+              try:
+                  get("/health")
+                  break
+              except Exception as exc:
+                  last_error = exc
+                  time.sleep(5)
+          else:
+              raise SystemExit(f"Health check did not become ready: {last_error}")
+
+          paths = ["/health", "/data", "/api/history"]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              samples = list(pool.map(get, [paths[i % len(paths)] for i in range(120)]))
+
+          ordered = sorted(samples)
+          p95 = ordered[int(0.95 * (len(ordered) - 1))]
+          report = {
+              "requests": len(samples),
+              "concurrency": 8,
+              "median_ms": round(statistics.median(samples), 2),
+              "p95_ms": round(p95, 2),
+              "max_ms": round(max(samples), 2),
+              "threshold_ms": 5000
+          }
+          print(json.dumps(report, indent=2))
+          if p95 > 5000:
+              raise SystemExit("Live API load check exceeded 5s p95 threshold")
+          PY
