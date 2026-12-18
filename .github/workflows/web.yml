@@ -15,6 +15,14 @@ jobs:
           curl -fsS localhost:10000/health
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:10000/data)" = 401
           curl -fsS -u viewer:ci-viewer localhost:10000/data | python3 -c 'import json,sys; assert json.load(sys.stdin)'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:10000/api/emergency-stop)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u viewer:ci-viewer -X POST localhost:10000/api/emergency-stop)" = 401
+          curl -fsS -u operator:ci-operator -X POST localhost:10000/api/emergency-stop | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["latched"] and d["status"]=="STOPPED"'
+          curl -fsS -u viewer:ci-viewer localhost:10000/api/status | python3 -c 'import json,sys; assert json.load(sys.stdin)["emergency_stop_latched"]'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u viewer:ci-viewer -X POST localhost:10000/api/reset)" = 401
+          curl -fsS -u operator:ci-operator -X POST localhost:10000/api/reset | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["latched"] and d["status"]=="RESET_REQUESTED"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u operator:ci-operator -X POST localhost:10000/api/reset)" = 409
+          curl -fsS -u viewer:ci-viewer localhost:10000/api/operator-events | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)>=2 and d[0]["action"]=="MANUAL_RESET"'
           test "$(curl -s -o /dev/null -w '%{http_code}' -u viewer:ci-viewer -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario)" = 401
           curl -fsS -u operator:ci-operator -H 'Content-Type: application/json' -d '{"scenario":"heat"}' localhost:10000/api/scenario | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["metrics"]["Samples"]==320 and d["metrics"]["Protective stops"]>=1'
           curl -fsS -u viewer:ci-viewer localhost:10000/api/history | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["scenario"]=="heat"'
