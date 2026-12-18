@@ -7,6 +7,16 @@ HTML = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"vi
 rows = deque(maxlen=1200)
 lock = threading.Lock()
 last_sample = 0.0
+estop_latched = False
+operator_events = deque(maxlen=200)
+def record_operator_event(action):
+    event = {"time": datetime.now(timezone.utc).isoformat(), "action": action}
+    operator_events.appendleft(event)
+    try:
+        with sqlite3.connect(DB) as db:
+            db.execute("INSERT INTO operator_events(created,action) VALUES(?,?)", (event["time"], action))
+    except sqlite3.Error:
+        pass
 def simulate():
     global last_sample
     while True:
@@ -18,6 +28,10 @@ def simulate():
                         with lock:
                             if row["cycle"] == 0:
                                 rows.clear()
+                            row["estop_latched"] = estop_latched
+                            if estop_latched:
+                                row["stopped"] = 1
+                                row["fault"] = 1
                             rows.append(row)
                             last_sample = time.monotonic()
                     except (ValueError, KeyError):
@@ -31,6 +45,7 @@ DB = os.environ.get("SENTINEL_DB", "sentinel.db")
 def init_db():
     with sqlite3.connect(DB) as db:
         db.execute("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, created TEXT, scenario TEXT, payload TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS operator_events (id INTEGER PRIMARY KEY, created TEXT, action TEXT)")
 def save_report(scenario, payload):
     with sqlite3.connect(DB) as db:
         db.execute("INSERT INTO reports(created,scenario,payload) VALUES(?,?,?)", (datetime.now(timezone.utc).isoformat(),scenario,json.dumps(payload)))
@@ -73,6 +88,27 @@ class Handler(BaseHTTPRequestHandler):
         global last_request
         if not self.authorized(operator=True):
             return
+        global estop_latched
+        if self.path == "/api/emergency-stop":
+            with lock:
+                estop_latched = True
+                if rows:
+                    latest = dict(rows[-1])
+                    latest.update({"stopped": 1, "fault": 1, "transition": 1, "estop_latched": True})
+                    rows.append(latest)
+            record_operator_event("EMERGENCY_STOP_LATCHED")
+            return self.json_response(200, {"status": "STOPPED", "latched": True, "message": "Simulated emergency stop latched. No physical equipment is controlled."})
+        if self.path == "/api/reset":
+            with lock:
+                if not estop_latched:
+                    return self.json_response(409, {"error": "No operator emergency stop is latched"})
+                estop_latched = False
+                if rows:
+                    latest = dict(rows[-1])
+                    latest.update({"estop_latched": False, "transition": True})
+                    rows.append(latest)
+            record_operator_event("MANUAL_RESET")
+            return self.json_response(200, {"status": "RESET_REQUESTED", "latched": False, "message": "Operator latch cleared. The underlying simulator may still report a protective stop."})
         if self.path != "/api/scenario":
             return self.json_response(404, {"error": "Not found"})
         try:
@@ -113,6 +149,13 @@ class Handler(BaseHTTPRequestHandler):
             with sqlite3.connect(DB) as db:
                 result = [{"created": t, "scenario": s, "metrics": json.loads(p)["metrics"]} for t,s,p in db.execute("SELECT created,scenario,payload FROM reports ORDER BY id DESC LIMIT 50")]
             return self.json_response(200,result)
+        if self.path == "/api/operator-events":
+            with sqlite3.connect(DB) as db:
+                result = [{"time": t, "action": a} for t,a in db.execute("SELECT created,action FROM operator_events ORDER BY id DESC LIMIT 100")]
+            return self.json_response(200,result)
+        if self.path == "/api/status":
+            with lock:
+                return self.json_response(200, {"emergency_stop_latched": estop_latched, "samples": len(rows), "last_sample_age_seconds": round(time.monotonic()-last_sample, 3) if last_sample else None})
         if self.path == "/health":
             with lock:
                 healthy = bool(rows) and time.monotonic() - last_sample < 10
