@@ -19,6 +19,9 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -u viewer:ci-viewer -X POST localhost:10000/api/emergency-stop)" = 401
           curl -fsS -u operator:ci-operator -X POST localhost:10000/api/emergency-stop | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["latched"] and d["status"]=="STOPPED"'
           curl -fsS -u viewer:ci-viewer localhost:10000/api/status | python3 -c 'import json,sys; assert json.load(sys.stdin)["emergency_stop_latched"]'
+          docker restart sentinel >/dev/null
+          for i in $(seq 1 30); do curl -fsS localhost:10000/health >/dev/null && break; sleep 1; done
+          curl -fsS -u viewer:ci-viewer localhost:10000/api/status | python3 -c 'import json,sys; assert json.load(sys.stdin)["emergency_stop_latched"], "E-stop latch did not survive restart"'
           test "$(curl -s -o /dev/null -w '%{http_code}' -u viewer:ci-viewer -X POST localhost:10000/api/reset)" = 401
           curl -fsS -u operator:ci-operator -X POST localhost:10000/api/reset | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["latched"] and d["status"]=="RESET_REQUESTED"'
           test "$(curl -s -o /dev/null -w '%{http_code}' -u operator:ci-operator -X POST localhost:10000/api/reset)" = 409
